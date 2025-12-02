@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>15 パズル</title>
+
+   <!-- UDフォント（BIZ UDPGothic） -->
+   <link rel="preconnect" href="https://fonts.googleapis.com">
+   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+   <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
+
+   <!-- Tailwind CSS CDN -->
+   <script src="https://cdn.tailwindcss.com"></script>
+
+   <style>
+       /* タイル共通スタイル */
+       .tile {
+           transition: transform 0.2s ease-out;
+           cursor: pointer;
+           user-select: none;
+           display: flex;
+           align-items: center;
+           justify-content: center;
+       }
+
+       /* ドラッグ中はアニメーションを一時的に無効化し、追従をスムーズにする */
+       .tile.dragging {
+           transition: none;
+           z-index: 20;
+           box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+       }
+
+       /* 空のタイルはクリック不可にする */
+       .empty {
+           cursor: default;
+           background-color: transparent !important;
+           box-shadow: none !important;
+       }
+
+       /* 完了時のアニメーション */
+       .solved-message {
+           animation: fadeInScale 0.8s ease-out forwards;
+       }
+
+       @keyframes fadeInScale {
+           0% { opacity: 0; transform: scale(0.8); }
+           100% { opacity: 1; transform: scale(1); }
+       }
+
+       /* UDフォントを全体に適用 */
+       body {
+           font-family: 'BIZ UDPGothic', system-ui, -apple-system, 'Hiragino Sans',
+                        'Noto Sans CJK JP', Meiryo, sans-serif;
+       }
+   </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center justify-center p-4">
+
+   <div class="w-full max-w-lg mx-auto">
+       <h1 class="text-4xl font-extrabold text-gray-900 mb-6 text-center">15 パズル</h1>
+
+       <div id="game-container" class="bg-white p-6 rounded-3xl shadow-2xl transition duration-500 ease-in-out relative">
+
+           <!-- パネルボード -->
+           <div
+               id="board"
+               class="relative w-full aspect-square bg-gray-200 rounded-xl overflow-hidden shadow-inner grid grid-cols-4 grid-rows-4 gap-2 p-2"
+           ></div>
+
+           <!-- メッセージ＆ボタン群 -->
+           <div class="mt-6 flex flex-col items-center space-y-4">
+               <div id="message" class="h-8 text-center text-lg font-semibold text-gray-700">
+                   ゲームを開始するにはシャッフルしてください。
+               </div>
+               <div class="flex items-center space-x-3">
+                   <button
+                       id="shuffle-button"
+                       class="px-6 py-3 bg-indigo-600 text-white font-bold rounded-full shadow-lg hover:bg-indigo-700 transition duration-300 ease-in-out transform hover:scale-105"
+                   >
+                       シャッフルしてスタート
+                   </button>
+                   <button
+                       id="reset-button"
+                       class="px-4 py-3 bg-gray-300 text-gray-800 font-semibold rounded-full shadow hover:bg-gray-400 transition duration-200"
+                   >
+                       リセット
+                   </button>
+               </div>
+           </div>
+
+           <!-- 完了メッセージオーバーレイ -->
+           <div id="solved-overlay" class="absolute inset-0 bg-gray-900/50 hidden items-center justify-center rounded-3xl" style="z-index: 10;">
+               <div class="text-center p-8 bg-green-50 rounded-2xl shadow-xl solved-message">
+                   <svg class="w-16 h-16 text-green-500 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                   <p class="text-3xl font-bold text-green-700 mb-2">パズル完成！</p>
+                   <p class="text-xl text-gray-600">おめでとうございます！</p>
+                   <button onclick="shuffleAndStart()" class="mt-6 px-4 py-2 bg-green-500 text-white font-semibold rounded-full hover:bg-green-600 transition duration-300">
+                       もう一度プレイ
+                   </button>
+               </div>
+           </div>
+
+       </div>
+   </div>
+
+   <script>
+       // =========================
+       // グローバル変数
+       // =========================
+       const BOARD_SIZE = 4;
+       const TILE_GAP_PX = 8; // gap-2 相当（px）
+       let board = [];         // 1次元配列 (1-15, 0=空)
+       let emptyPos = 0;       // 空きマスのインデックス
+       let isGameActive = false;
+       let isPaused = false;
+
+       // ドラッグ関連
+       let isDragging = false;
+       let draggingTile = null;
+       let draggingTileIndex = -1;
+       let startClientX = 0;
+       let startClientY = 0;
+       let tileSizePx = 0;
+
+       // タイマー関連
+       let startTime = null;        // 計測再開時の Date.now()
+       let elapsedBeforePause = 0;  // 一時停止までの合計時間(ms)
+       let timerId = null;
+
+       const boardElement = document.getElementById('board');
+       const messageElement = document.getElementById('message');
+       const solvedOverlay = document.getElementById('solved-overlay');
+       const shuffleButton = document.getElementById('shuffle-button');
+       const resetButton = document.getElementById('reset-button');
+
+       // =========================
+       // ユーティリティ
+       // =========================
+       const indexToCoord = (index) => ({
+           row: Math.floor(index / BOARD_SIZE),
+           col: index % BOARD_SIZE
+       });
+
+       const coordToIndex = (row, col) => row * BOARD_SIZE + col;
+
+       // 現在までの経過時間(ms)を取得
+       function getElapsedMs() {
+           if (!startTime) return elapsedBeforePause;
+           return elapsedBeforePause + (Date.now() - startTime);
+       }
+
+       function formatTime(ms) {
+           const totalSec = Math.floor(ms / 1000);
+           const m = Math.floor(totalSec / 60);
+           const s = totalSec % 60;
+           const mm = String(m).padStart(2, '0');
+           const ss = String(s).padStart(2, '0');
+           return `${mm}:${ss}`;
+       }
+
+       // =========================
+       // タイマー制御
+       // =========================
+       function startTimer() {
+           if (timerId) {
+               clearInterval(timerId);
+               timerId = null;
+           }
+           startTime = Date.now();
+           timerId = setInterval(updateTimer, 200);
+           updateTimer(); // 即時1回更新
+       }
+
+       function stopTimer() {
+           if (timerId) {
+               clearInterval(timerId);
+               timerId = null;
+           }
+       }
+
+       function updateTimer() {
+           if (!isGameActive || isPaused) return;
+           const elapsed = getElapsedMs();
+           messageElement.textContent = `プレイ中… ${formatTime(elapsed)}`;
+       }
+
+       function pauseGame() {
+           if (!isGameActive || isPaused) return;
+           isPaused = true;
+
+           if (startTime) {
+               elapsedBeforePause += Date.now() - startTime;
+               startTime = null;
+           }
+           stopTimer();
+
+           const elapsed = getElapsedMs();
+           messageElement.textContent = `休憩中… ${formatTime(elapsed)}`;
+           shuffleButton.textContent = '再開';
+       }
+
+       function resumeGame() {
+           if (!isGameActive || !isPaused) return;
+           isPaused = false;
+           shuffleButton.textContent = '休憩';
+           startTimer();
+       }
+
+       // =========================
+       // パズルロジック
+       // =========================
+       function countInversions(arr) {
+           let inversions = 0;
+           const nonZeroArr = arr.filter(n => n !== 0);
+           for (let i = 0; i < nonZeroArr.length; i++) {
+               for (let j = i + 1; j < nonZeroArr.length; j++) {
+                   if (nonZeroArr[i] > nonZeroArr[j]) inversions++;
+               }
+           }
+           return inversions;
+       }
+
+       function shuffleBoard() {
+           let initialBoard = Array.from({ length: 16 }, (_, i) => i);
+
+           for (let i = initialBoard.length - 1; i > 0; i--) {
+               const j = Math.floor(Math.random() * (i + 1));
+               [initialBoard[i], initialBoard[j]] = [initialBoard[j], initialBoard[i]];
+           }
+
+           const zeroIndex = initialBoard.indexOf(0);
+           if (zeroIndex !== -1) initialBoard.splice(zeroIndex, 1);
+           initialBoard.push(0);
+
+           let inversions = countInversions(initialBoard);
+
+           if (inversions % 2 !== 0) {
+               let idx1, idx2;
+               do {
+                   idx1 = Math.floor(Math.random() * 15);
+                   idx2 = Math.floor(Math.random() * 15);
+               } while (idx1 === idx2);
+               [initialBoard[idx1], initialBoard[idx2]] = [initialBoard[idx2], initialBoard[idx1]];
+           }
+
+           board = initialBoard;
+           emptyPos = board.indexOf(0);
+       }
+
+       function isMoveable(tileIndex) {
+           const tileCoord = indexToCoord(tileIndex);
+           const emptyCoord = indexToCoord(emptyPos);
+
+           const isSameRow = tileCoord.row === emptyCoord.row && Math.abs(tileCoord.col - emptyCoord.col) === 1;
+           const isSameCol = tileCoord.col === emptyCoord.col && Math.abs(tileCoord.row - emptyCoord.row) === 1;
+
+           return isSameRow || isSameCol;
+       }
+
+       function swapTileState(tileIndex) {
+           const tileValue = board[tileIndex];
+           board[tileIndex] = 0;
+           board[emptyPos] = tileValue;
+           emptyPos = tileIndex;
+       }
+
+       function checkWin() {
+           for (let i = 0; i < 15; i++) {
+               if (board[i] !== i + 1) return false;
+           }
+           return board[15] === 0;
+       }
+
+       // =========================
+       // ドラッグロジック
+       // =========================
+       const getClientPos = (e) => {
+           if (e.touches && e.touches.length > 0) {
+               return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+           }
+           if (e.changedTouches && e.changedTouches.length > 0) {
+               return { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY };
+           }
+           return { x: e.clientX, y: e.clientY };
+       };
+
+       function startDrag(e, index) {
+           if (!isGameActive || isPaused || isDragging || !isMoveable(index)) return;
+
+           e.preventDefault();
+           isDragging = true;
+           draggingTile = e.currentTarget;
+           draggingTileIndex = index;
+
+           const pos = getClientPos(e);
+           startClientX = pos.x;
+           startClientY = pos.y;
+
+           draggingTile.classList.add('dragging');
+
+           document.addEventListener('mousemove', onDrag);
+           document.addEventListener('mouseup', endDrag);
+           document.addEventListener('touchmove', onDrag, { passive: false });
+           document.addEventListener('touchend', endDrag);
+       }
+
+       function onDrag(e) {
+           if (!isDragging || !draggingTile) return;
+           e.preventDefault();
+
+           const pos = getClientPos(e);
+           const deltaX = pos.x - startClientX;
+           const deltaY = pos.y - startClientY;
+
+           const emptyCoord = indexToCoord(emptyPos);
+           const tileCoord = indexToCoord(draggingTileIndex);
+
+           let finalX = 0;
+           let finalY = 0;
+
+           if (tileCoord.row === emptyCoord.row) {
+               const maxMove = tileSizePx + TILE_GAP_PX;
+               if (tileCoord.col < emptyCoord.col) {
+                   finalX = Math.min(maxMove, Math.max(0, deltaX));
+               } else {
+                   finalX = Math.max(-maxMove, Math.min(0, deltaX));
+               }
+           } else if (tileCoord.col === emptyCoord.col) {
+               const maxMove = tileSizePx + TILE_GAP_PX;
+               if (tileCoord.row < emptyCoord.row) {
+                   finalY = Math.min(maxMove, Math.max(0, deltaY));
+               } else {
+                   finalY = Math.max(-maxMove, Math.min(0, deltaY));
+               }
+           }
+
+           draggingTile.style.transform =
+               getTilePositionTransform(draggingTileIndex) + ` translate(${finalX}px, ${finalY}px)`;
+       }
+
+       function endDrag(e) {
+           if (!isDragging) return;
+
+           isDragging = false;
+           draggingTile.classList.remove('dragging');
+
+           const pos = getClientPos(e);
+           const deltaX = pos.x - startClientX;
+           const deltaY = pos.y - startClientY;
+
+           document.removeEventListener('mousemove', onDrag);
+           document.removeEventListener('mouseup', endDrag);
+           document.removeEventListener('touchmove', onDrag);
+           document.removeEventListener('touchend', endDrag);
+
+           const moveThreshold = tileSizePx / 2;
+           let shouldMove = false;
+
+           if (Math.abs(deltaX) > moveThreshold || Math.abs(deltaY) > moveThreshold) {
+               shouldMove = true;
+           }
+
+           if (shouldMove) {
+               swapTileState(draggingTileIndex);
+               renderBoard();
+
+               if (checkWin()) {
+                   isGameActive = false;
+                   isPaused = false;
+
+                   const elapsed = getElapsedMs();
+                   stopTimer();
+                   startTime = null;
+                   elapsedBeforePause = 0;
+
+                   let recordText = 'クリア！おめでとうございます。';
+                   if (elapsed > 0) {
+                       recordText = `クリア！ 記録：${formatTime(elapsed)}`;
+                   }
+                   messageElement.textContent = recordText;
+                   showSolvedMessage();
+               }
+           } else {
+               draggingTile.style.transform = getTilePositionTransform(draggingTileIndex);
+           }
+
+           draggingTile = null;
+           draggingTileIndex = -1;
+       }
+
+       // =========================
+       // 描画処理
+       // =========================
+       function getTilePositionTransform(index) {
+           // Gridレイアウトを使っているので、基準位置は常に (0,0)
+           return 'translate(0, 0)';
+       }
+
+       function renderBoard() {
+           boardElement.innerHTML = '';
+
+           const boardRect = boardElement.getBoundingClientRect();
+           tileSizePx = (boardRect.width - (TILE_GAP_PX * (BOARD_SIZE - 1))) / BOARD_SIZE;
+
+           for (let i = 0; i < board.length; i++) {
+               const value = board[i];
+               const div = document.createElement('div');
+
+               if (value !== 0) {
+                   div.classList.add(
+                       'tile',
+                       'w-full', 'h-full',
+                       'bg-indigo-500',
+                       'text-white',
+                       'text-2xl',
+                       'font-bold',
+                       'rounded-lg',
+                       'shadow-md',
+                       'hover:shadow-xl',
+                       'active:shadow-inner'
+                   );
+                   div.textContent = value;
+                   div.dataset.value = value;
+                   div.dataset.index = i;
+                   div.style.transform = getTilePositionTransform(i);
+
+                   div.addEventListener('mousedown', (e) => startDrag(e, i));
+                   div.addEventListener('touchstart', (e) => startDrag(e, i));
+
+                   // 正しい位置にあるタイルをハイライト
+                   if (value === i + 1) {
+                       div.classList.add('bg-green-500');
+                       div.classList.remove('bg-indigo-500');
+                   }
+               } else {
+                   div.classList.add('tile', 'w-full', 'h-full', 'empty');
+                   div.dataset.value = 0;
+                   div.dataset.index = i;
+                   div.style.transform = getTilePositionTransform(i);
+               }
+
+               boardElement.appendChild(div);
+           }
+
+           if (!isGameActive) {
+               messageElement.textContent = 'この順番にならべてね！';
+           }
+       }
+
+       // =========================
+       // UI補助
+       // =========================
+       function showSolvedMessage() {
+           solvedOverlay.classList.remove('hidden');
+           solvedOverlay.classList.add('flex');
+
+           shuffleButton.disabled = true;
+           shuffleButton.classList.add('opacity-50', 'cursor-not-allowed');
+       }
+
+       function hideSolvedMessage() {
+           solvedOverlay.classList.add('hidden');
+           solvedOverlay.classList.remove('flex');
+
+           shuffleButton.disabled = false;
+           shuffleButton.classList.remove('opacity-50', 'cursor-not-allowed');
+       }
+
+       function shuffleAndStart() {
+           hideSolvedMessage();
+           shuffleBoard();
+           isGameActive = true;
+           isPaused = false;
+           elapsedBeforePause = 0;
+           startTime = null;
+
+           renderBoard();
+           shuffleButton.textContent = '休憩';
+           startTimer();
+       }
+
+       function onMainButtonClick() {
+           // まだゲームが始まっていない状態
+           if (!isGameActive && !startTime && elapsedBeforePause === 0) {
+               shuffleAndStart();
+               return;
+           }
+
+           // プレイ中 → 休憩
+           if (isGameActive && !isPaused) {
+               pauseGame();
+               return;
+           }
+
+           // 休憩中 → 再開
+           if (isGameActive && isPaused) {
+               resumeGame();
+               return;
+           }
+
+           // 念のためのフォールバック
+           shuffleAndStart();
+       }
+
+       // 「タイトル」に戻る（初期状態に戻す）
+       function resetGameToTitle() {
+           // 状態リセット
+           stopTimer();
+           isGameActive = false;
+           isPaused = false;
+           isDragging = false;
+           draggingTile = null;
+           draggingTileIndex = -1;
+           startTime = null;
+           elapsedBeforePause = 0;
+
+           hideSolvedMessage();
+
+           // 盤面を完成状態に戻す
+           board = Array.from({ length: 16 }, (_, i) => i + 1);
+           board[15] = 0;
+           emptyPos = 15;
+
+           shuffleButton.textContent = 'シャッフルしてスタート';
+           shuffleButton.disabled = false;
+           shuffleButton.classList.remove('opacity-50', 'cursor-not-allowed');
+
+           renderBoard();
+           messageElement.textContent = 'この順番にならべてね！';
+       }
+
+       // =========================
+       // 初期化
+       // =========================
+       board = Array.from({ length: 16 }, (_, i) => i + 1);
+       board[15] = 0;
+
+       window.addEventListener('load', () => {
+           renderBoard();
+       });
+
+       shuffleButton.addEventListener('click', onMainButtonClick);
+       resetButton.addEventListener('click', resetGameToTitle);
+   </script>
+</body>
+</html>
